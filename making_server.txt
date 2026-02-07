@@ -1,0 +1,346 @@
+===========================================================================================================================
+
+HARDWARE AND OS INFO :
+    HARDWARE = Raspberry pi 4 model B
+    os = Raspberry pi OS lite ( 64 bits )
+
+===========================================================================================================================
+
+COMMANDS USEFUL :
+    sudo apt update
+    sudo apt upgrade -y
+
+    sudo apt install -y python3 python3-pip
+    sudo pip3 install flask
+
+    curl -L https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-arm64.deb -o /tmp/cloudflared.deb
+    sudo dpkg -i /tmp/cloudflared.deb
+
+    sudo pip3 install python-telegram-bot
+    sudo apt install -y tree
+
+    adduser online_user
+    usermod -aG sudo online_user
+
+    mkdir -p /home/online_user/app/data
+    mkdir -p /home/online_user/cloudflared
+    mkdir -p /home/online_user/scripts
+    mkdir -p /home/online_user/services
+    mkdir -p /home/online_user/telegram
+
+    chown -R online_user:online_user /home/online_user
+    chmod -R 755 /home/online_user
+    chmod 644 /home/online_user/telegram/config.env
+    chmod 700 /home/online_user/scripts/start_tunnel.sh
+    chmod +x /home/online_user/scripts/start_tunnel.sh
+
+    systemctl daemon-reload
+    systemctl enable flask.service
+    systemctl enable cloudflare.service
+    systemctl enable tunnel-notify.service
+    systemctl start flask.service
+    systemctl start cloudflare.service
+    systemctl start tunnel-notify.service
+
+    example to clear logs
+    truncate -s 0 /home/online_user/cloudflared/tunnel.log
+
+===========================================================================================================================
+
+/etc/systemd/system# tree /home/online_user \
+&& printf "\n==============================\n" \
+&& find /home/online_user -type f ! -path "*/.*" -exec sh -c '
+  mime=$(file -b --mime-type "$1")
+  case "$mime" in
+    text/*|application/json|application/javascript|application/xml|application/x-shellscript|application/x-python|application/x-php)
+      printf "\nFILE: %s\n" "$1"
+      cat "$1"
+      printf "\n==============================\n"
+      ;;
+  esac
+' _ {} \; \
+&& cd /etc/systemd/system \
+&& find . -maxdepth 1 -name "*.service" \( -type f -o -type l \) \
+   ! -exec sh -c 'readlink -f "$1" | grep -q "^/usr/lib/systemd/system"' _ {} \; \
+   | sed "s|^\./||" \
+&& find /etc/systemd/system -maxdepth 1 -name "*.service" \( -type f -o -type l \) \
+   ! -exec sh -c 'readlink -f "$1" | grep -q "^/usr/lib/systemd/system"' _ {} \; \
+   -exec sh -c '
+     printf "\nSERVICE FILE: %s\n" "$1"
+     cat "$1"
+     printf "\n==============================\n"
+   ' _ {} \;
+
+===========================================================================================================================
+
+/home/online_user
+├── app
+│   ├── data
+│   │   └── text.txt
+│   └── server.py
+|
+├── cloudflared
+│   ├── cloudflared
+│   └── tunnel.log
+|
+├── scripts
+│   └── start_tunnel.sh
+|
+├── services
+│   ├── cloudflare.service
+│   └── flask.service
+|
+├── telegram
+│   ├── config.env
+│   └── send_url.py
+|
+└── tunnel.log
+
+7 directories, 10 files
+
+===========================================================================================================================
+
+FILE: /home/online_user/app/data/text.txt
+
+some encrypted data
+
+===========================================================================================================================
+
+FILE: /home/online_user/app/server.py
+
+from flask import Flask, request, Response
+from flask_cors import CORS  # <--- Added this
+import os
+
+FILE_PATH = "/home/online_user/app/data/text.txt"
+
+app = Flask(__name__)
+CORS(app)  # <--- This allows the browser UI to connect
+
+# Ensure directory exists
+os.makedirs(os.path.dirname(FILE_PATH), exist_ok=True)
+
+@app.route("/", methods=["GET", "POST"])
+def ghost_chat():
+    # POST: receive encrypted blob (raw text)
+    if request.method == "POST":
+        data = request.get_data(as_text=True).strip()
+
+        if not data:
+            return "No data", 400
+
+        # Append one encrypted line per message
+        with open(FILE_PATH, "a", encoding="utf-8") as f:
+            f.write(data + "\n")
+
+        return "OK", 200
+
+    # GET: return full history
+    if not os.path.exists(FILE_PATH):
+        return Response("", mimetype="text/plain")
+
+    with open(FILE_PATH, "r", encoding="utf-8") as f:
+        content = f.read()
+
+    return Response(content, mimetype="text/plain")
+
+if __name__ == "__main__":
+    # 0.0.0.0 is correct for Pi OS to allow Cloudflare/Network access
+    app.run(host="0.0.0.0", port=8000)
+
+===========================================================================================================================
+
+FILE: /home/online_user/services/flask.service
+
+[Unit]
+Description=Flask App
+After=network.target
+
+[Service]
+User=online_user
+WorkingDirectory=/home/online_user/app
+ExecStart=/usr/bin/python3 /home/online_user/app/server.py
+Restart=always
+
+[Install]
+WantedBy=multi-user.target
+
+===========================================================================================================================
+
+FILE: /home/online_user/services/cloudflare.service
+
+[Unit]
+Description=Cloudflare Tunnel
+# This ensures Flask starts first
+After=network-online.target flask.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=online_user
+WorkingDirectory=/home/online_user
+# This 'ExecStartPre' ensures the log is empty so we don't send an old link
+ExecStartPre=/usr/bin/truncate -s 0 /home/online_user/tunnel.log
+ExecStart=/home/online_user/cloudflared/cloudflared tunnel --url http://127.0.0.1:8000
+Restart=always
+RestartSec=5
+StandardOutput=file:/home/online_user/tunnel.log
+StandardError=file:/home/online_user/tunnel.log
+
+[Install]
+WantedBy=multi-user.target
+
+===========================================================================================================================
+
+FILE: /home/online_user/tunnel.log
+
+*************** some logs not useful
+***************
+***************
+***************
+
+===========================================================================================================================
+
+FILE: /home/online_user/scripts/start_tunnel.sh
+
+#!/bin/bash
+
+sleep 20
+
+LOGFILE="/home/online_user/tunnel.log"
+LOCKFILE="/home/online_user/.telegram_sent"
+
+# start cloudflared in background
+/home/online_user/cloudflared/cloudflared tunnel \
+  --url http://localhost:8000 \
+  --no-autoupdate \
+  >> "$LOGFILE" 2>&1 &
+
+# wait for URL to appear
+sleep 10
+
+# send Telegram message only once per boot
+if [ ! -f "$LOCKFILE" ]; then
+    URL=$(grep -o 'https://.*trycloudflare.com' "$LOGFILE" | tail -n 1)
+
+    if [ -n "$URL" ]; then
+        /usr/bin/python3 /home/online_user/telegram/send_url.py \
+        "🚀 Raspberry Pi Server is LIVE:\n$URL"
+
+        touch "$LOCKFILE"
+    fi
+fi
+
+# keep service alive
+wait
+
+===========================================================================================================================
+
+FILE: /home/online_user/telegram/send_url.py
+
+import re, requests, time, os, sys
+LOCK_FILE = "/home/online_user/.telegram_sent.lock"
+LOG_FILE = "/home/online_user/tunnel.log"
+CONFIG_FILE = "/home/online_user/telegram/config.env"
+def load_config():
+    config = {}
+    try:
+        with open(CONFIG_FILE, "r") as f:
+            for line in f:
+                if "=" in line:
+                    k, v = line.split("=", 1)
+                    config[k.strip()] = v.strip()
+    except: pass
+    return config
+if os.path.exists(LOCK_FILE): sys.exit(0)
+config = load_config()
+TOKEN, CHAT_ID = config.get("BOT_TOKEN"), config.get("CHAT_ID")
+# Increased range to 60 (120 seconds total wait)
+for i in range(60):
+    if os.path.exists(LOG_FILE):
+        try:
+            with open(LOG_FILE, "r") as f:
+                content = f.read()
+                match = re.search(r"https://[a-zA-Z0-9-]+\.trycloudflare\.com", content)
+                if match:
+                    with open(LOCK_FILE, "w") as lf: lf.write("locked")
+                    url = match.group(0)
+                    requests.get(f"https://api.telegram.org/bot{TOKEN}/sendMessage?chat_id={CHAT_ID}&text=🚀 Pi Online: {url}", timeout=15)
+                    os._exit(0)
+        except: pass
+    time.sleep(2)
+
+===========================================================================================================================
+
+FILE: /home/online_user/telegram/config.env
+
+BOT_TOKEN=***************
+CHAT_ID=***************
+
+===========================================================================================================================
+
+SERVICE FILE: /etc/systemd/system/userconfig.service
+
+===========================================================================================================================
+
+SERVICE FILE: /etc/systemd/system/flask.service
+
+[Unit]
+Description=Flask App
+After=network.target
+
+[Service]
+User=online_user
+WorkingDirectory=/home/online_user/app
+ExecStart=/usr/bin/python3 /home/online_user/app/server.py
+Restart=always
+
+[Install]
+WantedBy=multi-user.target
+
+===========================================================================================================================
+
+SERVICE FILE: /etc/systemd/system/cloudflare.service
+
+[Unit]
+Description=Cloudflare Tunnel
+# This ensures Flask starts first
+After=network-online.target flask.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=online_user
+WorkingDirectory=/home/online_user
+# This 'ExecStartPre' ensures the log is empty so we don't send an old link
+ExecStartPre=/usr/bin/truncate -s 0 /home/online_user/tunnel.log
+ExecStart=/home/online_user/cloudflared/cloudflared tunnel --url http://127.0.0.1:8000
+Restart=always
+RestartSec=5
+StandardOutput=file:/home/online_user/tunnel.log
+StandardError=file:/home/online_user/tunnel.log
+
+[Install]
+WantedBy=multi-user.target
+
+===========================================================================================================================
+
+SERVICE FILE: /etc/systemd/system/tunnel-notify.service
+
+[Unit]
+Description=Send Cloudflare URL to Telegram
+After=cloudflare.service
+
+[Service]
+Type=oneshot
+User=online_user
+# Delete lock file on every start to ensure fresh notification
+ExecStartPre=/usr/bin/rm -f /home/online_user/.telegram_sent.lock
+ExecStartPre=/usr/bin/sleep 20
+ExecStart=/usr/bin/python3 /home/online_user/telegram/send_url.py
+Restart=no
+
+[Install]
+WantedBy=multi-user.target
+
+===========================================================================================================================
